@@ -1,5 +1,6 @@
 [build]
-  command = "npm run build"
+  # Install dependencies first if the build environment has not done it already.
+  command = "(test -x node_modules/.bin/vite || npm ci --include=dev) && npm run build"
   publish = "dist"
 
 [functions]
