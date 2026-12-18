@@ -2,7 +2,7 @@ import { getStore } from '@netlify/blobs';
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 
 // All event data lives in a single JSON blob so every change is one atomic, conditional write.
-const store = () => getStore({ name: 'secret-santa', consistency: 'strong' });
+const store = () => getStore('secret-santa');
 const KEY = 'event';
 const MAX_MEMBERS = 10;
 
@@ -35,6 +35,10 @@ async function update(mutate) {
 }
 
 const publicMember = m => ({ id: m.id, name: m.name, email: m.email, link_token: m.link_token, used_at: m.used_at, created_at: m.created_at, used: !!m.used_at });
+const adminMember = (m, members) => ({
+  ...publicMember(m),
+  recipient_name: members.find(person => person.id === m.recipient_id)?.name ?? null,
+});
 
 export default async request => {
   try {
@@ -54,7 +58,7 @@ export default async request => {
         const { state, etag } = await readState();
         if (!etag) await store().setJSON(KEY, state, { onlyIfNew: true });
         const { state: saved } = etag ? { state } : await readState();
-        return json({ members: saved.members.map(publicMember), assignmentsGenerated: saved.assignmentsGenerated, qrToken: saved.qrToken });
+        return json({ members: saved.members.map(member => adminMember(member, saved.members)), assignmentsGenerated: saved.assignmentsGenerated, qrToken: saved.qrToken });
       }
 
       if (path === 'admin/members' && method === 'POST') {
@@ -79,7 +83,11 @@ export default async request => {
           const m = state.members.find(x => x.id === b.id);
           if (!m) throw new HttpError('Member not found.', 404);
           if (b.name?.trim()) m.name = b.name.trim();
-          if (b.email?.trim()) m.email = b.email.trim().toLowerCase();
+          if (b.email?.trim()) {
+            const email = b.email.trim().toLowerCase();
+            if (state.members.some(x => x.id !== m.id && x.email === email)) throw new HttpError('A member with this email already exists.');
+            m.email = email;
+          }
           return m;
         });
         return json({ id: member.id, name: member.name, email: member.email });

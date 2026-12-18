@@ -6,3 +6,7 @@ dist
 
 # Local Netlify folder
 .netlify
+
+# Local secrets and environment overrides
+.env*
+!.env.example
