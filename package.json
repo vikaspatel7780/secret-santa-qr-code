@@ -3,7 +3,23 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "scripts": {"dev":"vite", "build":"vite build", "preview":"vite preview", "emulators":"firebase emulators:start --only auth,firestore,functions"},
-  "dependencies": {"@netlify/database":"latest", "html5-qrcode":"^2.3.8", "lucide-react":"^0.468.0", "pg":"^8.13.1", "qrcode":"^1.5.4", "react":"^18.3.1", "react-dom":"^18.3.1", "react-router-dom":"^6.28.0"},
-  "devDependencies": {"@vitejs/plugin-react":"^4.3.4", "vite":"^6.0.5"}
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "emulators": "firebase emulators:start --only auth,firestore,functions"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.14",
+    "html5-qrcode": "^2.3.8",
+    "lucide-react": "^0.468.0",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^6.0.5"
+  }
 }
