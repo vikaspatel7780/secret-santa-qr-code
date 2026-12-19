@@ -189,6 +189,7 @@ export default async request => {
         const matches = company.members.filter(member => member.used_at).map(member => ({
           memberId: member.id,
           memberName: member.name,
+          memberEmail: member.email,
           recipientName: company.members.find(person => person.id === member.recipient_id)?.name ?? null,
           scannedAt: member.used_at,
         }));

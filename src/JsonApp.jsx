@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import './styles/global.css';
@@ -13,6 +13,77 @@ async function api(path, { method = 'GET', data, token } = {}) {
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw Error(result.error || `Request failed (${response.status})`);
   return result;
+}
+
+function xmlEscape(value) {
+  return String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]);
+}
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function joinBytes(parts) {
+  const length = parts.reduce((sum, part) => sum + part.length, 0);
+  const joined = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) { joined.set(part, offset); offset += part.length; }
+  return joined;
+}
+
+function u16(value) { const bytes = new Uint8Array(2); new DataView(bytes.buffer).setUint16(0, value, true); return bytes; }
+function u32(value) { const bytes = new Uint8Array(4); new DataView(bytes.buffer).setUint32(0, value >>> 0, true); return bytes; }
+
+function makeXlsx(rows) {
+  const encoder = new TextEncoder();
+  const columnName = number => { let name = ''; for (let value = number + 1; value; value = Math.floor((value - 1) / 26)) name = String.fromCharCode(65 + ((value - 1) % 26)) + name; return name; };
+  const sheetRows = rows.map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((value, columnIndex) => `<c r="${columnName(columnIndex)}${rowIndex + 1}" t="inlineStr"><is><t xml:space="preserve">${xmlEscape(value)}</t></is></c>`).join('')}</row>`).join('');
+  const lastColumn = columnName(rows[0].length - 1);
+  const xmlFiles = [
+    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
+    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+    ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Gift Assignments" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
+    ['xl/worksheets/sheet1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><dimension ref="A1:${lastColumn}${rows.length}"/><sheetFormatPr defaultRowHeight="19"/><sheetData>${sheetRows}</sheetData><autoFilter ref="A1:${lastColumn}${rows.length}"/></worksheet>`],
+  ];
+
+  let localOffset = 0;
+  const localParts = [];
+  const centralParts = [];
+  for (const [path, contents] of xmlFiles) {
+    const name = encoder.encode(path);
+    const data = encoder.encode(contents);
+    const checksum = crc32(data);
+    const localHeader = joinBytes([u32(0x04034b50), u16(20), u16(0), u16(0), u16(0), u16(0x21), u32(checksum), u32(data.length), u32(data.length), u16(name.length), u16(0), name]);
+    localParts.push(localHeader, data);
+    const centralHeader = joinBytes([u32(0x02014b50), u16(20), u16(20), u16(0), u16(0), u16(0), u16(0x21), u32(checksum), u32(data.length), u32(data.length), u16(name.length), u16(0), u16(0), u16(0), u16(0), u32(0), u32(localOffset), name]);
+    centralParts.push(centralHeader);
+    localOffset += localHeader.length + data.length;
+  }
+  const centralDirectory = joinBytes(centralParts);
+  const endRecord = joinBytes([u32(0x06054b50), u16(0), u16(0), u16(xmlFiles.length), u16(xmlFiles.length), u32(centralDirectory.length), u32(localOffset), u16(0)]);
+  return new Blob([...localParts, centralDirectory, endRecord], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+
+function downloadMatchesExcel(companyName, matches) {
+  const rows = [
+    ['Company', 'Employee ID', 'Employee name', 'Employee email', 'Gift recipient', 'Scan status', 'Scanned at'],
+    ...matches.map(match => [companyName, match.memberId, match.memberName, match.memberEmail, match.recipientName, 'Scanned', new Date(match.scannedAt).toLocaleString()]),
+  ];
+  const blob = makeXlsx(rows);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `${companyName.replace(/[^a-z0-9-_]+/gi, '_')}_gift_assignments.xlsx`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function Layout({ children }) {
@@ -176,7 +247,9 @@ function CompanyDashboard() {
   const [showMatchesPassword, setShowMatchesPassword] = useState(false);
   const [matchesPassword, setMatchesPassword] = useState('');
   const [matchesError, setMatchesError] = useState('');
+  const [matchesAction, setMatchesAction] = useState('view');
   const [showRename, setShowRename] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [copiedLink, setCopiedLink] = useState(null);
   const [copiedMemberId, setCopiedMemberId] = useState('');
@@ -260,11 +333,28 @@ function CompanyDashboard() {
     window.setTimeout(() => setCopiedMemberId(current => current === member.id ? '' : current), 2500);
   }
 
+  async function downloadOrganizerQr() {
+    try {
+      const image = await QRCode.toDataURL(drawQr, { width: 1200, margin: 3, errorCorrectionLevel: 'H' });
+      const anchor = document.createElement('a');
+      anchor.href = image;
+      anchor.download = `${companyName.replace(/[^a-z0-9-_]+/gi, '_')}_organizer_qr.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setNotice('Organizer QR downloaded as a PNG image.');
+    } catch (exception) { setError(`Could not download the QR: ${exception.message}`); }
+  }
+
   async function viewMatches(event) {
     event.preventDefault(); setBusy(true); setMatchesError('');
     try {
       const data = await api('admin/matches', { method: 'POST', token, data: { companyId, password: matchesPassword } });
       setRevealedMatches(data.matches); setShowMatches(true); setShowMatchesPassword(false); setMatchesPassword('');
+      if (matchesAction === 'download') {
+        downloadMatchesExcel(company.name, data.matches);
+        setNotice(`${data.matches.length} revealed assignment${data.matches.length === 1 ? '' : 's'} downloaded as Excel.`);
+      }
     } catch (exception) { setMatchesError(exception.message); }
     finally { setBusy(false); }
   }
@@ -305,7 +395,7 @@ function CompanyDashboard() {
             <td><div className="guest-actions"><button title="Edit employee" onClick={() => { setEditing(member); setEditName(member.name); setEditEmail(member.email); }}>Edit</button><button title="Delete employee" disabled={busy || revealed > 0} onClick={() => deleteMember(member)}>Delete</button></div></td>
           </tr>)}
         </tbody></table></div> : <div className="guest-empty"><span>✳</span><h3>Add your employees</h3><p>Each employee will get a unique link to open before scanning this company’s QR.</p></div>}
-        {revealed > 0 && <div className="matches-control"><p>Enter the organizer password to view matches for employees who scanned.</p><div><button className="button button-primary" onClick={() => { setMatchesError(''); setShowMatchesPassword(true); }}>{showMatches ? 'Refresh revealed matches' : 'View revealed matches'}</button>{showMatches && <button className="matches-hide-button" onClick={hideMatches}>Hide</button>}</div></div>}
+        {revealed > 0 && <div className="matches-control"><p>Verify with the organizer password to view or export assignments.</p><div><button className="button button-primary" onClick={() => { setMatchesAction('view'); setMatchesError(''); setShowMatchesPassword(true); }}>{showMatches ? 'Refresh revealed matches' : 'View revealed matches'}</button><button className="matches-export-button" onClick={() => { setMatchesAction('download'); setMatchesError(''); setShowMatchesPassword(true); }}>Download Excel&nbsp; ↓</button>{showMatches && <button className="matches-hide-button" onClick={hideMatches}>Hide</button>}</div></div>}
         {revealed > 0 && <div className="scan-lock-note">The draw has started, so employees can’t be removed without changing matches. Delete this company to remove the whole draw.</div>}
         <div className="guest-card-foot"><span>✦ &nbsp; {members.length} of {company.companySize} employees added</span><div className="guest-progress"><i style={{ width: `${Math.min(100, members.length / company.companySize * 100)}%` }} /></div></div>
       </section>
@@ -316,8 +406,9 @@ function CompanyDashboard() {
           {!qrReady ? <button className="button button-primary" disabled={busy || members.length !== company.companySize} onClick={createQr}>{busy ? 'Creating QR…' : members.length === company.companySize ? 'Create organizer QR' : `Add ${company.companySize - members.length} more employees`}</button>
             : <p className="draw-complete-note">Show this shared QR to employees. Their names and scan status will appear in the list as they reveal their match.</p>}
         </section>
-        <section className="admin-card organizer-qr-card"><div className="admin-card-heading"><div><span className="admin-kicker">SHARED BY ORGANIZER</span><h2>Organizer QR</h2></div><span className={qrReady ? 'qr-state qr-state-ready' : 'qr-state'}>{qrReady ? 'ACTIVE' : 'WAITING'}</span></div>
-          {drawQr ? <><div className="admin-qr-frame"><QRCodeImage value={drawQr} /><span>SCAN TO DRAW</span></div><p>Employees open their own company link first, then scan this QR.</p></> : <div className="qr-waiting"><span>▦</span><p>Fill this company’s employee list and create the QR when ready.</p></div>}
+        <section className="admin-card organizer-qr-card"><div className="admin-card-heading"><div><span className="admin-kicker">ORGANIZER ONLY</span><h2>Shared QR</h2></div><span className={qrReady ? 'qr-state qr-state-ready' : 'qr-state'}>{qrReady ? 'ACTIVE' : 'WAITING'}</span></div>
+          {drawQr ? <div className="qr-hidden-state"><span className="qr-hidden-icon">▦</span><p>QR stays hidden while you manage the employee list. Open it when you are ready for employees to scan.</p><div className="qr-hidden-actions"><button className="button button-primary" onClick={() => setShowQrModal(true)}>Show organizer QR&nbsp; ↗</button><button className="button qr-download-button" onClick={downloadOrganizerQr}>Download QR (PNG)&nbsp; ↓</button></div></div>
+            : <div className="qr-waiting"><span>▦</span><p>Fill this company’s employee list and create the QR when ready.</p></div>}
         </section>
         <div className="admin-reassurance"><span>🔒</span><p>Each employee can reveal once. Their private link expires after their scan.</p></div>
       </aside>
@@ -333,10 +424,15 @@ function CompanyDashboard() {
       <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setShowRename(false)}>×</button><span className="admin-kicker">COMPANY DETAILS</span><h2>Rename company</h2><label>Company name</label><input required maxLength="80" value={renameValue} onChange={event => setRenameValue(event.target.value)} />
       {error && <div className="admin-alert">{error}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowRename(false)}>Cancel</button><button className="button button-primary" disabled={busy}>Save name</button></div>
     </form></div>}
+    {showQrModal && drawQr && <div className="qr-presentation-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setShowQrModal(false); }}><section className="qr-presentation" role="dialog" aria-modal="true" aria-labelledby="qr-presentation-title">
+      <button className="qr-presentation-close" aria-label="Close organizer QR" onClick={() => setShowQrModal(false)}>×</button><span className="admin-kicker">{company.name.toUpperCase()} · SECRET SANTA</span><h2 id="qr-presentation-title">Scan to reveal your<br /><em>gift recipient.</em></h2>
+      <div className="qr-presentation-code"><QRCodeImage value={drawQr} /><span>ORGANIZER QR</span></div><p>Employees open their own personal link, then scan this QR with their phone’s back camera.</p><button className="button qr-download-button" onClick={downloadOrganizerQr}>Download QR (PNG)&nbsp; ↓</button>
+      <small>Only matches revealed by a scan appear in the organizer dashboard.</small>
+    </section></div>}
     {showMatchesPassword && <div className="admin-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setShowMatchesPassword(false); }}><form className="admin-edit-modal" onSubmit={viewMatches}>
-      <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setShowMatchesPassword(false)}>×</button><span className="admin-kicker">PRIVATE GIFT MATCHES</span><h2>Organizer verification</h2><p>Enter the organizer password to view who each scanned employee was assigned to.</p>
+      <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setShowMatchesPassword(false)}>×</button><span className="admin-kicker">PRIVATE GIFT MATCHES</span><h2>Organizer verification</h2><p>{matchesAction === 'download' ? 'Enter the organizer password to download the revealed assignments as an Excel file.' : 'Enter the organizer password to view who each scanned employee was assigned to.'}</p>
       <label>Organizer password</label><input type="password" autoComplete="current-password" required value={matchesPassword} onChange={event => setMatchesPassword(event.target.value)} />
-      {matchesError && <div className="admin-alert">{matchesError}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowMatchesPassword(false)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? 'Checking…' : 'Verify and view'}</button></div>
+      {matchesError && <div className="admin-alert">{matchesError}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowMatchesPassword(false)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? 'Checking…' : matchesAction === 'download' ? 'Verify and download' : 'Verify and view'}</button></div>
     </form></div>}
     {confirmation.popup}
 
