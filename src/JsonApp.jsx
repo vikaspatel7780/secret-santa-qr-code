@@ -29,7 +29,9 @@ function Admin() {
   const [password, setPassword] = useState('');
   const [members, setMembers] = useState([]);
   const [qrToken, setQrToken] = useState('');
-  const [generated, setGenerated] = useState(false);
+  const [companySize, setCompanySize] = useState(10);
+  const [qrReady, setQrReady] = useState(false);
+  const [assignmentsGenerated, setAssignmentsGenerated] = useState(false);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
@@ -45,7 +47,9 @@ function Admin() {
       const data = await api('admin/members', { token });
       setMembers(data.members);
       setQrToken(data.qrToken);
-      setGenerated(data.assignmentsGenerated);
+      setCompanySize(data.companySize || 10);
+      setQrReady(data.qrReady);
+      setAssignmentsGenerated(data.assignmentsGenerated);
     } catch (e) {
       setError(e.message);
       setToken('');
@@ -53,6 +57,11 @@ function Admin() {
     }
   }, [token]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!token) return undefined;
+    const timer = window.setInterval(load, 10000);
+    return () => window.clearInterval(timer);
+  }, [load, token]);
 
   async function login(event) {
     event.preventDefault();
@@ -79,11 +88,22 @@ function Admin() {
     finally { setBusy(false); }
   }
 
-  async function generateAssignments() {
+  async function saveCompanySize(event) {
+    event.preventDefault();
     setBusy(true);
     try {
-      await api('admin/assignments', { method: 'POST', token });
-      setShowMatches(true);
+      await api('admin/settings', { method: 'POST', token, data: { companySize: Number(companySize) } });
+      setError('');
+      await load();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  }
+
+  async function createQr() {
+    setBusy(true);
+    try {
+      await api('admin/qr', { method: 'POST', token });
+      setShowMatches(false);
       setError('');
       await load();
     } catch (e) { setError(e.message); }
@@ -133,7 +153,8 @@ function Admin() {
   </form></main></Layout>;
 
   const revealed = members.filter(member => member.used).length;
-  const drawQr = generated && qrToken ? `${location.origin}/draw?key=${qrToken}` : '';
+  const drawLocked = qrReady || assignmentsGenerated;
+  const drawQr = qrReady && qrToken ? `${location.origin}/draw?key=${qrToken}` : '';
 
   return <Layout><main className="admin-dashboard">
     <div className="admin-welcome">
@@ -144,40 +165,42 @@ function Admin() {
     {error && <div className="admin-alert admin-alert-inline" role="status">{error}<button aria-label="Dismiss message" onClick={() => setError('')}>×</button></div>}
 
     <section className="admin-stat-grid" aria-label="Event progress">
-      <article className="admin-stat"><span>ON THE LIST</span><strong>{members.length}<small> / 10</small></strong><p>{10 - members.length} {10 - members.length === 1 ? 'spot' : 'spots'} left to fill</p><i>♧</i></article>
-      <article className="admin-stat"><span>INVITATIONS READY</span><strong>{members.length}<small> / 10</small></strong><p>One personal link for each guest</p><i>↗</i></article>
-      <article className="admin-stat admin-stat-green"><span>GIFTS REVEALED</span><strong>{revealed}<small> / {members.length || 10}</small></strong><p>{generated ? 'Guests who have completed the scan' : 'Reveals begin after the draw'}</p><i>✳</i></article>
+      <article className="admin-stat"><span>ON THE LIST</span><strong>{members.length}<small> / {companySize}</small></strong><p>{Math.max(0, companySize - members.length)} {companySize - members.length === 1 ? 'spot' : 'spots'} left to fill</p><i>♧</i></article>
+      <article className="admin-stat"><span>INVITATIONS READY</span><strong>{members.length}<small> / {companySize}</small></strong><p>One personal link for each guest</p><i>↗</i></article>
+      <article className="admin-stat admin-stat-green"><span>GIFTS REVEALED</span><strong>{revealed}<small> / {members.length || companySize}</small></strong><p>{revealed ? 'Employees who scanned their personal link' : 'Reveals begin when the first guest scans'}</p><i>✳</i></article>
     </section>
 
     <div className="admin-content-grid">
       <section className="admin-card guest-card">
-        <div className="admin-card-heading"><div><span className="admin-kicker">YOUR GATHERING</span><h2>The guest list <small>{members.length}</small></h2></div><span className="guest-count">{members.length} OF 10</span></div>
+        <div className="admin-card-heading"><div><span className="admin-kicker">YOUR GATHERING</span><h2>The guest list <small>{members.length}</small></h2></div><span className="guest-count">{members.length} OF {companySize}</span></div>
+        <form className="headcount-form" onSubmit={saveCompanySize}><label htmlFor="company-size">Company headcount</label><div><input id="company-size" type="number" min="2" max="500" required value={companySize} disabled={revealed > 0} onChange={e => setCompanySize(e.target.value)} /><button className="headcount-save" disabled={busy || revealed > 0}>Save count</button></div><small>Set the total number of employees joining this draw.</small></form>
         <form className="guest-add-form" onSubmit={addMember}>
           <input aria-label="Guest full name" placeholder="Full name" required value={name} onChange={e => setName(e.target.value)} />
           <input aria-label="Guest email address" placeholder="Email address" type="email" required value={memberEmail} onChange={e => setMemberEmail(e.target.value)} />
-          <button className="button button-primary" disabled={busy || generated || members.length >= 10}>{generated ? 'Draw is locked' : '＋ Add guest'}</button>
+          <button className="button button-primary" disabled={busy || drawLocked || members.length >= companySize}>{drawLocked ? 'QR is active' : '＋ Add guest'}</button>
         </form>
-        {members.length ? <div className="guest-table-wrap"><table className="guest-table"><thead><tr><th>GUEST</th><th>PERSONAL LINK</th><th>{generated && showMatches ? 'GIFT RECIPIENT' : 'STATUS'}</th><th>ACTIONS</th></tr></thead><tbody>
+        {members.length ? <div className="guest-table-wrap"><table className="guest-table"><thead><tr><th>GUEST</th><th>PERSONAL LINK</th><th>SCAN STATUS</th>{showMatches && <th>GIFT RECIPIENT</th>}<th>ACTIONS</th></tr></thead><tbody>
           {members.map(member => <tr key={member.id}>
             <td><span className="guest-avatar">{member.name.trim().charAt(0).toUpperCase()}</span><span className="guest-identity"><b>{member.name}</b><small>{member.email} · {member.id}</small></span></td>
             <td><button className="guest-link-button" disabled={member.used} onClick={() => copyEmployeeLink(member)}>{member.used ? 'Expired' : 'Copy link'} <span>↗</span></button></td>
-            <td>{generated && showMatches ? <span className="recipient-name">🎁 &nbsp;{member.recipient_name || '—'}</span> : <span className={member.used ? 'guest-status guest-status-done' : 'guest-status'}><i />{member.used ? 'Revealed' : 'Ready'}</span>}</td>
-            <td><div className="guest-actions"><button aria-label={`Edit ${member.name}`} title="Edit guest" onClick={() => { setEditing(member); setEditName(member.name); setEditEmail(member.email); }}>Edit</button><button aria-label={`Delete ${member.name}`} title="Remove guest" disabled={busy || generated} onClick={() => deleteMember(member)}>Delete</button></div></td>
+            <td><span className={member.used ? 'guest-status guest-status-done' : 'guest-status'}><i />{member.used ? 'Scanned' : 'Waiting'}</span></td>
+            {showMatches && <td>{member.used ? <span className="recipient-name">🎁 &nbsp;{member.recipient_name || '—'}</span> : <span className="match-waiting">Waiting for scan</span>}</td>}
+            <td><div className="guest-actions"><button aria-label={`Edit ${member.name}`} title="Edit guest" onClick={() => { setEditing(member); setEditName(member.name); setEditEmail(member.email); }}>Edit</button><button aria-label={`Delete ${member.name}`} title="Remove guest" disabled={busy || drawLocked} onClick={() => deleteMember(member)}>Delete</button></div></td>
           </tr>)}
         </tbody></table></div> : <div className="guest-empty"><span>✳</span><h3>Your list starts here</h3><p>Add your first guest above. Their private Secret Santa link will be created automatically.</p></div>}
-        <div className="guest-card-foot"><span>✦ &nbsp; {members.length} of 10 guests added</span><div className="guest-progress"><i style={{ width: `${members.length * 10}%` }} /></div></div>
+        <div className="guest-card-foot"><span>✦ &nbsp; {members.length} of {companySize} employees added</span><div className="guest-progress"><i style={{ width: `${Math.min(100, members.length / companySize * 100)}%` }} /></div></div>
       </section>
 
       <aside className="admin-side-column">
         <section className="draw-feature-card"><span className="admin-kicker">✳ &nbsp; THE MOST WONDERFUL PART</span><h2>Make the<br /><em>matches.</em></h2><p>Every guest gets one name to make their Christmas a little brighter.</p>
-          <div className="draw-feature-meta"><span>{generated ? 'DRAW IS READY' : `${members.length} OF 10 GUESTS`}</span><span>{generated ? '✦' : '◌'}</span></div>
-          {!generated ? <button className="button button-primary" disabled={busy || members.length !== 10} onClick={generateAssignments}>{busy ? 'Preparing the draw…' : members.length === 10 ? 'Generate Secret Santa draw' : `Add ${10 - members.length} more guests`}</button>
-            : <><button className="button button-primary" onClick={() => setShowMatches(value => !value)}>{showMatches ? 'Hide gift matches' : 'View gift matches'}</button><p className="draw-complete-note">The draw is saved. You can review all pairings in the guest list.</p></>}
+          <div className="draw-feature-meta"><span>{qrReady ? (revealed ? `${revealed} EMPLOYEE SCANS` : 'QR READY · WAITING FOR SCANS') : `${members.length} OF ${companySize} EMPLOYEES`}</span><span>{qrReady ? '✦' : '◌'}</span></div>
+          {!qrReady ? <button className="button button-primary" disabled={busy || members.length !== companySize} onClick={createQr}>{busy ? 'Creating QR…' : members.length === companySize ? 'Create organizer QR' : `Add ${companySize - members.length} more employees`}</button>
+            : <><p className="draw-complete-note">Creating this QR does not assign anyone. Each employee gets a random match only when they scan it from their personal link.</p>{revealed > 0 && <button className="button button-primary" onClick={() => setShowMatches(value => !value)}>{showMatches ? 'Hide revealed matches' : 'View revealed matches'}</button>}</>}
         </section>
 
-        <section className="admin-card organizer-qr-card"><div className="admin-card-heading"><div><span className="admin-kicker">FOR THE GATHERING</span><h2>Organizer QR</h2></div><span className={generated ? 'qr-state qr-state-ready' : 'qr-state'}>{generated ? 'ACTIVE' : 'WAITING'}</span></div>
-          {drawQr ? <><div className="admin-qr-frame"><QRCodeImage value={drawQr} /><span>SCAN TO DRAW</span></div><p>Guests open their own personal link first, then scan this shared QR.</p></>
-            : <div className="qr-waiting"><span>▦</span><p>Your QR appears here after you generate all 10 Secret Santa matches.</p></div>}
+        <section className="admin-card organizer-qr-card"><div className="admin-card-heading"><div><span className="admin-kicker">FOR THE GATHERING</span><h2>Organizer QR</h2></div><span className={qrReady ? 'qr-state qr-state-ready' : 'qr-state'}>{qrReady ? 'ACTIVE' : 'WAITING'}</span></div>
+          {drawQr ? <><div className="admin-qr-frame"><QRCodeImage value={drawQr} /><span>SCAN TO DRAW</span></div><p>Guests open their own personal link first. Their gift match is created when they scan this QR.</p></>
+            : <div className="qr-waiting"><span>▦</span><p>Set the company headcount, add everyone, then create the QR. Matches are not assigned yet.</p></div>}
         </section>
         <div className="admin-reassurance"><span>🔒</span><p>Each guest can reveal their match once. Their personal link expires after the scan.</p></div>
       </aside>
