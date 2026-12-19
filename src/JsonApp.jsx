@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { Html5QrcodeScanner } from 'html5-qrcode';
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import QRCode from 'qrcode';
 import './styles/global.css';
 
@@ -16,7 +16,33 @@ async function api(path, { method = 'GET', data, token } = {}) {
 }
 
 function Layout({ children }) {
-  return <><header className="topbar"><Link className="brand" to="/">🎄 Evergreen Secret Santa</Link><nav><Link to="/admin">Organizer</Link></nav></header>{children}</>;
+  const location = useLocation();
+  const homeActive = location.pathname === '/';
+  const organizerActive = location.pathname.startsWith('/admin');
+  return <div className="app-shell">
+    <header className="topbar"><div className="topbar-inner">
+      <Link className="brand app-brand" to="/"><span className="brand-mark">✦</span><span>Evergreen<small>SECRET SANTA</small></span></Link>
+      <nav className="app-nav" aria-label="Main navigation"><Link className={homeActive ? 'active' : ''} to="/">Home</Link><Link className={organizerActive ? 'active' : ''} to="/admin">Companies</Link></nav>
+      <span className="header-note"><i /> PRIVATE TEAM CELEBRATION</span>
+    </div></header>
+    <div className="app-content">{children}</div>
+    <footer className="app-footer"><Link className="brand app-brand" to="/"><span className="brand-mark">✦</span><span>Evergreen<small>SECRET SANTA</small></span></Link><span className="footer-credit">© {new Date().getFullYear()} · Developed by <strong>Vikas Patel</strong></span><span className="footer-note">A LITTLE JOY GOES A LONG WAY</span></footer>
+  </div>;
+}
+
+function useConfirmPopup() {
+  const [dialog, setDialog] = useState(null);
+  const resolver = useRef(null);
+  const ask = useCallback(options => new Promise(resolve => { resolver.current = resolve; setDialog(options); }), []);
+  const close = useCallback(answer => { resolver.current?.(answer); resolver.current = null; setDialog(null); }, []);
+  const popup = dialog ? <div className="admin-modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) close(false); }}>
+    <section className="admin-edit-modal confirmation-popup" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+      <span className="copied-link-icon confirmation-icon">?</span><span className="admin-kicker">PLEASE CONFIRM</span>
+      <h2 id="confirm-title">{dialog.title}</h2><p>{dialog.message}</p>
+      <div className="admin-modal-actions"><button className="admin-cancel-button" onClick={() => close(false)}>Cancel</button><button className="button button-primary" onClick={() => close(true)}>{dialog.confirmLabel || 'Confirm'}</button></div>
+    </section>
+  </div> : null;
+  return { ask, popup };
 }
 
 function LoginForm({ onLogin, error, busy }) {
@@ -33,6 +59,7 @@ function LoginForm({ onLogin, error, busy }) {
 }
 
 function AdminCompanies() {
+  const confirmation = useConfirmPopup();
   const [token, setToken] = useState(sessionStorage.getItem('adminToken') || '');
   const [companies, setCompanies] = useState([]);
   const [companyName, setCompanyName] = useState('');
@@ -62,7 +89,7 @@ function AdminCompanies() {
 
   async function createCompany(event) {
     event.preventDefault();
-    if (!window.confirm(`Create company “${companyName.trim()}” with ${companySize} employees?`)) return;
+    if (!await confirmation.ask({ title: 'Create company?', message: `Create “${companyName.trim()}” with ${companySize} employees?`, confirmLabel: 'Create company' })) return;
     setBusy(true); setError(''); setNotice('');
     try {
       await api('admin/companies', { method: 'POST', token, data: { name: companyName, companySize: Number(companySize) } });
@@ -72,7 +99,7 @@ function AdminCompanies() {
   }
 
   async function deleteCompany(company) {
-    if (!window.confirm(`Permanently delete ${company.name}, its employees, links, scan status, and draw? This cannot be undone.`)) return;
+    if (!await confirmation.ask({ title: `Delete ${company.name}?`, message: 'This permanently removes its employees, links, scan status, and draw. This cannot be undone.', confirmLabel: 'Delete company' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api(`admin/companies?id=${encodeURIComponent(company.id)}`, { method: 'DELETE', token }); setNotice(`${company.name} deleted.`); await loadCompanies(); }
     catch (exception) { setError(exception.message); }
@@ -81,7 +108,7 @@ function AdminCompanies() {
 
   async function changePassword(event) {
     event.preventDefault();
-    if (!window.confirm('Change the organizer password now? You will use the new password the next time you sign in.')) return;
+    if (!await confirmation.ask({ title: 'Change organizer password?', message: 'You will use the new password the next time you sign in.', confirmLabel: 'Change password' })) return;
     setBusy(true); setError(''); setNotice('');
     try {
       await api('admin/password', { method: 'POST', token, data: { currentPassword, newPassword } });
@@ -94,13 +121,19 @@ function AdminCompanies() {
 
   return <Layout><main className="admin-dashboard company-home">
     <div className="admin-welcome"><div><span className="admin-kicker">✳ &nbsp; ORGANIZER WORKSPACE</span><h1>Your <em>companies.</em></h1><p>Create a separate employee list and Secret Santa draw for every company.</p></div>
-      <div className="company-home-actions"><button className="admin-signout" onClick={() => setShowPasswordForm(true)}>Change password</button><button className="admin-signout" onClick={() => { if (window.confirm('Sign out of the organizer dashboard?')) { sessionStorage.removeItem('adminToken'); setToken(''); } }}>Sign out&nbsp; ↗</button></div>
+      <div className="company-home-actions"><button className="admin-signout" onClick={() => setShowPasswordForm(true)}>Change password</button><button className="admin-signout" onClick={async () => { if (await confirmation.ask({ title: 'Sign out?', message: 'You can sign back in with your organizer account.', confirmLabel: 'Sign out' })) { sessionStorage.removeItem('adminToken'); setToken(''); } }}>Sign out&nbsp; ↗</button></div>
     </div>
     {error && <div className="admin-alert admin-alert-inline">{error}<button aria-label="Dismiss" onClick={() => setError('')}>×</button></div>}
     {notice && <div className="admin-success" role="status">{notice}<button aria-label="Dismiss" onClick={() => setNotice('')}>×</button></div>}
 
-    <section className="admin-card company-create-card"><div><span className="admin-kicker">NEW GATHERING</span><h2>Add a company</h2><p>Company data stays in its own dashboard.</p></div>
-      <form className="company-create-form" onSubmit={createCompany}><label>Company name<input required maxLength="80" placeholder="For example, Evergreen Ltd." value={companyName} onChange={event => setCompanyName(event.target.value)} /></label><label>Employee count<input required type="number" min="2" max="500" value={companySize} onChange={event => setCompanySize(event.target.value)} /></label><button className="button button-primary" disabled={busy}>＋ Create company</button></form>
+    <section className="admin-card company-create-card">
+      <div className="company-create-heading"><span className="company-create-icon">♧</span><div><span className="admin-kicker">NEW COMPANY WORKSPACE</span><h2>Create a company dashboard</h2><p>Give each company its own employee list, invitations, and Secret Santa draw.</p></div><span className="company-create-badge">PRIVATE WORKSPACE</span></div>
+      <form className="company-create-form" onSubmit={createCompany}>
+        <label>Company name<input required maxLength="80" placeholder="Company name" value={companyName} onChange={event => setCompanyName(event.target.value)} /></label>
+        <label>Team size<div className="company-size-input"><input required type="number" min="2" max="500" value={companySize} onChange={event => setCompanySize(event.target.value)} /><span>employees</span></div></label>
+        <button className="button button-primary" disabled={busy}>Create dashboard <span>→</span></button>
+      </form>
+      <div className="company-create-foot"><span>✦</span> You can update the employee list and headcount from that company’s dashboard.</div>
     </section>
 
     <div className="company-list-heading"><div><span className="admin-kicker">YOUR ORGANIZATIONS</span><h2>Company dashboards <small>{companies.length}</small></h2></div></div>
@@ -118,10 +151,12 @@ function AdminCompanies() {
       <label>New password</label><input type="password" minLength="8" required value={newPassword} onChange={event => setNewPassword(event.target.value)} />
       {error && <div className="admin-alert">{error}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowPasswordForm(false)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? 'Saving…' : 'Change password'}</button></div>
     </form></div>}
+    {confirmation.popup}
   </main></Layout>;
 }
 
 function CompanyDashboard() {
+  const confirmation = useConfirmPopup();
   const { companyId } = useParams();
   const navigate = useNavigate();
   const [token] = useState(sessionStorage.getItem('adminToken') || '');
@@ -137,6 +172,10 @@ function CompanyDashboard() {
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [showMatches, setShowMatches] = useState(false);
+  const [revealedMatches, setRevealedMatches] = useState([]);
+  const [showMatchesPassword, setShowMatchesPassword] = useState(false);
+  const [matchesPassword, setMatchesPassword] = useState('');
+  const [matchesError, setMatchesError] = useState('');
   const [showRename, setShowRename] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [copiedLink, setCopiedLink] = useState(null);
@@ -163,7 +202,7 @@ function CompanyDashboard() {
   async function addMember(event) {
     event.preventDefault();
     const qrWarning = qrReady && revealed === 0 ? ' This will deactivate the current QR; create a new one afterward.' : '';
-    if (!window.confirm(`Add ${name.trim()} to ${companyName}?${qrWarning}`)) return;
+    if (!await confirmation.ask({ title: 'Add employee?', message: `Add ${name.trim()} to ${companyName}?${qrWarning}`, confirmLabel: 'Add employee' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api('admin/members', { method: 'POST', token, data: { companyId, name, email: memberEmail } }); setName(''); setMemberEmail(''); setNotice('Employee added. Their personal link is ready.'); await load(); }
     catch (exception) { setError(exception.message); }
@@ -172,7 +211,7 @@ function CompanyDashboard() {
 
   async function saveCompanySize(event) {
     event.preventDefault();
-    if (!window.confirm(`Set ${companyName} headcount to ${companySize}? If the QR has not been scanned yet, it will need to be created again.`)) return;
+    if (!await confirmation.ask({ title: 'Save company headcount?', message: `Set ${companyName} headcount to ${companySize}? If nobody has scanned yet, the current QR will be deactivated.`, confirmLabel: 'Save count' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api('admin/settings', { method: 'POST', token, data: { companyId, companySize: Number(companySize) } }); setNotice('Company headcount saved.'); await load(); }
     catch (exception) { setError(exception.message); }
@@ -180,7 +219,7 @@ function CompanyDashboard() {
   }
 
   async function createQr() {
-    if (!window.confirm(`Create a shared Secret Santa QR for ${companyName}? Gift matches will be assigned only when employees scan it from their personal links.`)) return;
+    if (!await confirmation.ask({ title: 'Create organizer QR?', message: `Create a shared QR for ${companyName}? This does not assign any gifts. Each match is made when that employee scans from their personal link.`, confirmLabel: 'Create QR' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api('admin/qr', { method: 'POST', token, data: { companyId } }); setShowMatches(false); setNotice('Organizer QR is ready. No gift matches have been revealed yet.'); await load(); }
     catch (exception) { setError(exception.message); }
@@ -189,7 +228,7 @@ function CompanyDashboard() {
 
   async function deleteMember(member) {
     const qrWarning = qrReady && revealed === 0 ? ' The current organizer QR will also be deactivated.' : '';
-    if (!window.confirm(`Delete ${member.name} and invalidate their personal link?${qrWarning}`)) return;
+    if (!await confirmation.ask({ title: `Delete ${member.name}?`, message: `This invalidates their personal link.${qrWarning}`, confirmLabel: 'Delete employee' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api(`admin/members?id=${encodeURIComponent(member.id)}&companyId=${encodeURIComponent(companyId)}`, { method: 'DELETE', token }); setNotice(`${member.name} deleted.`); await load(); }
     catch (exception) { setError(exception.message); }
@@ -197,7 +236,7 @@ function CompanyDashboard() {
   }
 
   async function saveEdit(event) {
-    event.preventDefault(); if (!window.confirm(`Save the updated details for ${editing.name}?`)) return;
+    event.preventDefault(); if (!await confirmation.ask({ title: 'Save employee details?', message: `Save the updated details for ${editing.name}?`, confirmLabel: 'Save changes' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api('admin/members', { method: 'PATCH', token, data: { companyId, id: editing.id, name: editName, email: editEmail } }); setEditing(null); setNotice('Employee details updated.'); await load(); }
     catch (exception) { setError(exception.message); }
@@ -205,7 +244,7 @@ function CompanyDashboard() {
   }
 
   async function saveCompanyName(event) {
-    event.preventDefault(); if (!window.confirm(`Rename this company to “${renameValue.trim()}”?`)) return;
+    event.preventDefault(); if (!await confirmation.ask({ title: 'Rename company?', message: `Change the company name to “${renameValue.trim()}”?`, confirmLabel: 'Save name' })) return;
     setBusy(true); setError(''); setNotice('');
     try { await api('admin/companies', { method: 'PATCH', token, data: { companyId, name: renameValue } }); setShowRename(false); setNotice('Company name updated.'); await load(); }
     catch (exception) { setError(exception.message); }
@@ -220,6 +259,17 @@ function CompanyDashboard() {
     setCopiedMemberId(member.id);
     window.setTimeout(() => setCopiedMemberId(current => current === member.id ? '' : current), 2500);
   }
+
+  async function viewMatches(event) {
+    event.preventDefault(); setBusy(true); setMatchesError('');
+    try {
+      const data = await api('admin/matches', { method: 'POST', token, data: { companyId, password: matchesPassword } });
+      setRevealedMatches(data.matches); setShowMatches(true); setShowMatchesPassword(false); setMatchesPassword('');
+    } catch (exception) { setMatchesError(exception.message); }
+    finally { setBusy(false); }
+  }
+
+  function hideMatches() { setShowMatches(false); setRevealedMatches([]); }
 
   if (!token) return <Navigate to="/admin" replace />;
   if (!company) return <Layout><main className="admin-dashboard"><p>{error || 'Loading company dashboard…'}</p><Link className="button button-primary" to="/admin">Back to companies</Link></main></Layout>;
@@ -251,11 +301,11 @@ function CompanyDashboard() {
           {members.map(member => <tr key={member.id}><td><span className="guest-avatar">{member.name.trim().charAt(0).toUpperCase()}</span><span className="guest-identity"><b>{member.name}</b><small>{member.email} · {member.id}</small></span></td>
             <td><button className="guest-link-button" disabled={member.used} onClick={() => copyEmployeeLink(member)}>{member.used ? 'Expired' : copiedMemberId === member.id ? 'Copied ✓' : 'Copy link'} <span>{member.used ? '' : copiedMemberId === member.id ? '' : '↗'}</span></button></td>
             <td><span className={member.used ? 'guest-status guest-status-done' : 'guest-status'}><i />{member.used ? 'Scanned' : 'Waiting'}</span></td>
-            {showMatches && <td>{member.used ? <span className="recipient-name">🎁 &nbsp;{member.recipient_name || '—'}</span> : <span className="match-waiting">Waiting for scan</span>}</td>}
+            {showMatches && <td>{revealedMatches.find(match => match.memberId === member.id) ? <span className="recipient-name">🎁 &nbsp;{revealedMatches.find(match => match.memberId === member.id).recipientName || '—'}</span> : <span className="match-waiting">Waiting for scan</span>}</td>}
             <td><div className="guest-actions"><button title="Edit employee" onClick={() => { setEditing(member); setEditName(member.name); setEditEmail(member.email); }}>Edit</button><button title="Delete employee" disabled={busy || revealed > 0} onClick={() => deleteMember(member)}>Delete</button></div></td>
           </tr>)}
         </tbody></table></div> : <div className="guest-empty"><span>✳</span><h3>Add your employees</h3><p>Each employee will get a unique link to open before scanning this company’s QR.</p></div>}
-        {revealed > 0 && <div className="matches-control"><p>Pairings are shown only after that employee scans.</p><button className="button button-primary" onClick={() => setShowMatches(value => !value)}>{showMatches ? 'Hide revealed matches' : 'View revealed matches'}</button></div>}
+        {revealed > 0 && <div className="matches-control"><p>Enter the organizer password to view matches for employees who scanned.</p><div><button className="button button-primary" onClick={() => { setMatchesError(''); setShowMatchesPassword(true); }}>{showMatches ? 'Refresh revealed matches' : 'View revealed matches'}</button>{showMatches && <button className="matches-hide-button" onClick={hideMatches}>Hide</button>}</div></div>}
         {revealed > 0 && <div className="scan-lock-note">The draw has started, so employees can’t be removed without changing matches. Delete this company to remove the whole draw.</div>}
         <div className="guest-card-foot"><span>✦ &nbsp; {members.length} of {company.companySize} employees added</span><div className="guest-progress"><i style={{ width: `${Math.min(100, members.length / company.companySize * 100)}%` }} /></div></div>
       </section>
@@ -283,6 +333,12 @@ function CompanyDashboard() {
       <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setShowRename(false)}>×</button><span className="admin-kicker">COMPANY DETAILS</span><h2>Rename company</h2><label>Company name</label><input required maxLength="80" value={renameValue} onChange={event => setRenameValue(event.target.value)} />
       {error && <div className="admin-alert">{error}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowRename(false)}>Cancel</button><button className="button button-primary" disabled={busy}>Save name</button></div>
     </form></div>}
+    {showMatchesPassword && <div className="admin-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setShowMatchesPassword(false); }}><form className="admin-edit-modal" onSubmit={viewMatches}>
+      <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setShowMatchesPassword(false)}>×</button><span className="admin-kicker">PRIVATE GIFT MATCHES</span><h2>Organizer verification</h2><p>Enter the organizer password to view who each scanned employee was assigned to.</p>
+      <label>Organizer password</label><input type="password" autoComplete="current-password" required value={matchesPassword} onChange={event => setMatchesPassword(event.target.value)} />
+      {matchesError && <div className="admin-alert">{matchesError}</div>}<div className="admin-modal-actions"><button type="button" className="admin-cancel-button" onClick={() => setShowMatchesPassword(false)}>Cancel</button><button className="button button-primary" disabled={busy}>{busy ? 'Checking…' : 'Verify and view'}</button></div>
+    </form></div>}
+    {confirmation.popup}
 
     {copiedLink && <div className="admin-modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setCopiedLink(null); }}><section className="admin-edit-modal copied-link-popup" role="dialog" aria-modal="true" aria-labelledby="copied-link-title">
       <button type="button" className="admin-modal-close" aria-label="Close" onClick={() => setCopiedLink(null)}>×</button><span className="copied-link-icon">✓</span><span className="admin-kicker">PERSONAL INVITATION</span><h2 id="copied-link-title">Link copied!</h2><p>{copiedLink.name}'s unique Secret Santa link is ready to share.</p>
@@ -304,12 +360,14 @@ function ScanLink() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const [scanner, setScanner] = useState(false);
+  const [cameraError, setCameraError] = useState('');
   useEffect(() => {
     const linkPath = routeCompanyId ? `link/${encodeURIComponent(routeCompanyId)}/${encodeURIComponent(token)}` : `link/${encodeURIComponent(token)}`;
     api(linkPath).then(data => { if (data.id !== id) throw Error('This link does not match this employee.'); setResolvedCompanyId(data.companyId); setMember(data); setScanner(true); }).catch(exception => setError(exception.message));
   }, [routeCompanyId, id, token]);
   const onDecoded = useCallback(async text => {
     setScanner(false);
+    setCameraError('');
     try {
       const url = new URL(text);
       const qrCompanyId = url.searchParams.get('company');
@@ -322,15 +380,46 @@ function ScanLink() {
   useEffect(() => {
     if (!scanner) return undefined;
     const scannerId = `qr-${id}`;
-    const instance = new Html5QrcodeScanner(scannerId, { fps: 10, qrbox: { width: 230, height: 230 } }, false);
-    instance.render(onDecoded, () => {});
-    return () => { instance.clear().catch(() => {}); };
+    let cancelled = false;
+    let handled = false;
+    const instance = new Html5Qrcode(scannerId, { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE] });
+    setCameraError('');
+    const startPromise = instance.start(
+      { facingMode: { exact: 'environment' } },
+      { fps: 10, qrbox: { width: 230, height: 230 }, aspectRatio: 1 },
+      decodedText => {
+        if (handled) return;
+        handled = true;
+        instance.stop().catch(() => {}).finally(() => { instance.clear(); onDecoded(decodedText); });
+      },
+      () => {},
+    ).catch(() => {
+      if (!cancelled) setCameraError('Could not open the phone’s back camera. Allow camera access and use a phone with a rear camera.');
+    });
+    return () => {
+      cancelled = true;
+      if (handled) return;
+      startPromise.then(async () => {
+        if (instance.isScanning) await instance.stop();
+        try { instance.clear(); } catch { /* the scanner may not have initialized */ }
+      }).catch(() => {});
+    };
   }, [scanner, onDecoded, id]);
+
+  function retryCamera() {
+    setCameraError('');
+    setScanner(false);
+    window.setTimeout(() => setScanner(true), 120);
+  }
   return <Layout><main className="member-page"><div className="member-card"><div className="member-topline"><span>EVERGREEN SECRET SANTA</span><span>DECEMBER 25</span></div>
     {error && !member ? <div className="invalid-state"><h1>Link unavailable</h1><p>{error}</p></div> : !member ? <div className="loading-state"><h2>Checking personal link…</h2></div>
       : result ? <><div className="member-greeting"><span className="eyebrow">YOUR SECRET SANTA MATCH</span><h1>{result.memberName}</h1></div><div className="reveal-card is-revealed"><div className="reveal-gift">🎁</div><p>You are giving a gift to…</p><h2>{result.recipientName}</h2><p>Your personal link is now expired.</p></div></>
-        : error ? <div className="invalid-state"><h1>Could not reveal your match</h1><p>{error}</p><button className="button button-primary wide" onClick={() => { setError(''); setScanner(true); }}>Scan again</button></div>
-          : <><div className="member-greeting"><span className="eyebrow">WELCOME, {member.name.toUpperCase()}</span><h1>Scan the<br /><em>organizer QR</em></h1><p>Your camera opens automatically. Scan once to reveal your gift recipient.</p></div>{scanner ? <div className="scanner-modal"><div id={`qr-${id}`} /></div> : <button className="button button-primary wide" onClick={() => { setError(''); setScanner(true); }}>Open camera</button>}</>}
+        : error ? <div className="invalid-state"><h1>Could not reveal your match</h1><p>{error}</p><button className="button button-primary wide" onClick={() => { setError(''); retryCamera(); }}>Scan again</button></div>
+          : <><div className="member-greeting"><span className="eyebrow">WELCOME, {member.name.toUpperCase()}</span><h1>Scan the<br /><em>organizer QR</em></h1><p>Open the back camera and scan your company’s shared QR.</p></div>
+            {scanner ? <section className="rear-camera-panel"><div className="rear-camera-heading"><span>BACK CAMERA</span><span className="rear-camera-live"><i /> READY TO SCAN</span></div>
+              {cameraError ? <div className="camera-error-panel"><span>▣</span><h2>Back camera unavailable</h2><p>{cameraError}</p><button className="button button-primary" onClick={retryCamera}>Try camera again</button></div>
+                : <><div className="rear-camera-view"><div id={`qr-${id}`} /><div className="camera-frame"><i /><i /><i /><i /></div><span className="camera-view-label">FIT QR INSIDE THE FRAME</span></div><p className="camera-instruction">Keep the organizer QR centered and steady. Your match appears as soon as it scans.</p><div className="rear-camera-tag">◉ &nbsp; REAR CAMERA ONLY</div></>}
+            </section> : <button className="button button-primary wide" onClick={() => { setError(''); setScanner(true); }}>Open back camera</button>}</>}
   </div></main></Layout>;
 }
 
@@ -339,7 +428,44 @@ function DrawRoute() {
 }
 
 function Home() {
-  return <Layout><main className="scan-page"><section className="panel setup-panel"><h1>Secret Santa</h1><p>Open your employee link to scan the organizer QR and reveal your match.</p><Link className="button button-primary" to="/admin">Organizer login</Link></section></main></Layout>;
+  const snowflakes = Array.from({ length: 18 }, (_, index) => index);
+  return <Layout>
+    <main className="home-main">
+      <section className="home-page">
+        <div className="snow-layer" aria-hidden="true">{snowflakes.map(index => <i key={index} style={{ left: `${index * 100 / snowflakes.length}%`, animationDuration: `${7 + index * 0.3}s`, animationDelay: `${index * -0.6}s` }} />)}</div>
+        <div className="hero-copy">
+          <span className="eyebrow"><i className="eyebrow-line" /> THE SEASON OF GIVING</span>
+          <h1>Make a little<br /><em>Christmas magic.</em></h1>
+          <p className="hero-sub">Bring your team together with a thoughtful Secret Santa. Every employee gets a private link, one surprise match, and a little joy to share.</p>
+          <div className="hero-actions"><Link className="button button-primary" to="/admin">Open organizer dashboard <span>↗</span></Link><a className="button button-quiet" href="#how-it-works">How it works <span>↓</span></a></div>
+          <div className="hero-foot"><span className="hero-foot-star">✳</span><span>Private employee links</span><i /> <span>One reveal per person</span></div>
+        </div>
+        <div className="hero-art" aria-label="Illustration of a decorated Christmas tree and gifts">
+          <div className="art-glow" />
+          <div className="arch">
+            <div className="tree-main" aria-hidden="true"><span className="star">✦</span><i className="tree-layer layer-one" /><i className="tree-layer layer-two" /><i className="tree-layer layer-three" /><i className="trunk" /><i className="tree-back">✳</i></div>
+            <div className="present present-one"><span /><i /></div><div className="present present-two"><span /><i /></div><div className="present present-three"><span /><i /></div>
+            <div className="ornament ornament-one">✦</div><div className="ornament ornament-two">✧</div><div className="ornament ornament-three">✦</div>
+            <div className="floating-note"><b>✳</b><span>A little joy,<br />just for you.</span></div>
+          </div>
+          <p className="art-caption">a little joy goes a long way</p>
+        </div>
+        <a className="scroll-hint" href="#how-it-works"><span /> THREE SIMPLE STEPS <span /></a>
+      </section>
+
+      <section className="steps-section" id="how-it-works">
+        <div className="section-heading"><span className="eyebrow">A THOUGHTFUL WAY TO CELEBRATE</span><h2>Secret Santa, made <em>simple.</em></h2><p>From the first invite to the happy reveal, everything stays easy and private.</p></div>
+        <div className="steps-grid">
+          <article><span className="step-no">01</span><div className="step-icon">✉</div><h3>Set up your company</h3><p>Create a company dashboard, add your team, and share each employee’s personal link.</p></article>
+          <article><span className="step-no">02</span><div className="step-icon">▦</div><h3>Show the shared QR</h3><p>Your team opens their own link and scans the organizer’s QR with a phone camera.</p></article>
+          <article><span className="step-no">03</span><div className="step-icon">🎁</div><h3>Reveal one surprise</h3><p>Each person discovers their gift recipient once. Their match stays private until they scan.</p></article>
+        </div>
+        <div className="event-strip"><div className="event-icon">✦</div><div><strong>Make room for <span>small moments of joy.</span></strong><small>One team. One thoughtful surprise. A brighter holiday.</small></div><Link className="text-link" to="/admin">Get started <span>↗</span></Link></div>
+      </section>
+
+      <section className="home-last-call"><span>✳</span><h2>Ready to make someone’s day?</h2><p>Set up your company and let the surprises begin.</p><Link className="button button-primary" to="/admin">Create your Secret Santa event <span>↗</span></Link></section>
+    </main>
+  </Layout>;
 }
 
 export default function JsonApp() {

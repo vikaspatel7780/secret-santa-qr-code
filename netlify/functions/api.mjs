@@ -97,10 +97,7 @@ function passwordMatches(state, candidate) {
 }
 
 const publicMember = member => ({ id: member.id, name: member.name, email: member.email, link_token: member.link_token, used_at: member.used_at, created_at: member.created_at, used: !!member.used_at });
-const adminMember = (member, members) => ({
-  ...publicMember(member),
-  recipient_name: member.used_at ? members.find(person => person.id === member.recipient_id)?.name ?? null : null,
-});
+const adminMember = member => publicMember(member);
 const companyById = (state, id) => state.companies.find(company => company.id === id);
 
 function summary(company) {
@@ -183,12 +180,27 @@ export default async request => {
         return json({ ok: true });
       }
 
+      if (path === 'admin/matches' && method === 'POST') {
+        const data = await body(request);
+        const { state } = await readState();
+        if (!passwordMatches(state, data.password)) throw new HttpError('Organizer password is incorrect.', 401);
+        const company = companyById(state, data.companyId);
+        if (!company) throw new HttpError('Company not found.', 404);
+        const matches = company.members.filter(member => member.used_at).map(member => ({
+          memberId: member.id,
+          memberName: member.name,
+          recipientName: company.members.find(person => person.id === member.recipient_id)?.name ?? null,
+          scannedAt: member.used_at,
+        }));
+        return json({ matches });
+      }
+
       const companyId = url.searchParams.get('companyId');
       if (path === 'admin/members' && method === 'GET') {
         const { state } = await readState();
         const company = companyById(state, companyId);
         if (!company) return fail('Company not found.', 404);
-        return json({ company: summary(company), members: company.members.map(member => adminMember(member, company.members)), qrToken: company.qrToken, assignmentsGenerated: company.assignmentsGenerated });
+        return json({ company: summary(company), members: company.members.map(adminMember), qrToken: company.qrToken, assignmentsGenerated: company.assignmentsGenerated });
       }
 
       if (path === 'admin/members' && method === 'POST') {
